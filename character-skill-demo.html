@@ -54,10 +54,14 @@ canvas{display:block;width:100%;height:100%;position:absolute;inset:0}
 </head>
 <body>
 <header>
-  <div class="identity"><h1>Blender 角色建模展示</h1><span id="character">阿爾俊</span></div>
+  <div class="identity"><h1>Blender 角色建模展示</h1><span id="character"></span></div>
   <div id="sourceTools" class="tools" role="group" aria-label="展示來源">
     <label for="version">版本</label>
     <select id="version"><option value="">選擇角色版本</option></select>
+    <span id="wardrobeTools" hidden>
+      <select id="wardrobeSlot" aria-label="換裝部位"></select>
+      <select id="wardrobeStyle" aria-label="衣件款式"><option value="original">原款</option><option value="alternate">旅行款</option><option value="off">卸下</option></select>
+    </span>
     <span id="sourceNote" role="status" hidden></span>
   </div>
   <input id="files" type="file" accept=".glb,image/*" multiple hidden>
@@ -89,10 +93,7 @@ canvas{display:block;width:100%;height:100%;position:absolute;inset:0}
 "use strict";
 const $ = id => document.getElementById(id);
 const icons = {
-  portrait:'M4 3h16v18H4z M9 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0 M7 19v-3q5-5 10 0v3',
   front:'M12 3a2 2 0 1 0 0 4a2 2 0 1 0 0-4 M5 10h14 M12 8v7 M12 15l-4 6 M12 15l4 6',
-  side:'M10 4a4 4 0 0 1 6 4l3 3-2 2v2h-4v4H8v-5a7 7 0 0 1 2-10z M14 9h1',
-  back:'M5 20v-3l4-3V9a3 3 0 0 1 6 0v5l4 3v3z M9 10h6 M10 16l2 2 2-2',
   turnaround:'M3 5h18v14H3z M9 5v14 M15 5v14 M6 9v6 M12 9v6 M18 9v6',
   head:'M6 10a6 6 0 0 1 12 0v4l-3 4H9l-3-4z M9 12h1 M14 12h1 M11 15h2',
   hands:'M7 14V8a1 1 0 0 1 2 0v3V5a1 1 0 0 1 2 0v6V4a1 1 0 0 1 2 0v7V6a1 1 0 0 1 2 0v7l2-2a2 2 0 0 1 3 2l-3 5-2 3H9l-5-6a1.5 1.5 0 0 1 3-1Z',
@@ -156,14 +157,9 @@ function setButton(id, label, pressed, unavailable) {
 
 const subject = "chr_warden_temple_light";
 const mountedFile = path => "/__local_drive__/read?path=" + encodeURIComponent(path);
-const driveRead = name => mountedFile("characters/" + subject + "/" + subject + "_" + name + "_01_portrait_legacy.png");
-const defaultModel = "Art/_incoming/20261129-temple-light/candidate/" + subject + ".glb";
 const referenceViews = {
-  portrait:["立繪","portrait",driveRead("hero")],
-  front:["正面圖","front",driveRead("front")],
-  side:["側面圖","side",driveRead("turnaround"),[.322,.421]],
-  back:["背面圖","back",driveRead("turnaround"),[.435,.755]],
-  turnaround:["完整轉面圖","turnaround",driveRead("turnaround")],
+  front:["正面圖","front"],
+  turnaround:["多視圖","turnaround"],
 };
 const parts = {
   full:["全身","front",[],1.00],
@@ -191,14 +187,13 @@ const motions = {
   run:["跑步","run",["chr_run","run","running"]],
   roll:["翻滾（鏡頭跟隨）","roll",["chr_roll_dodge","roll_dodge","roll","dodge_roll"]],
   jump:["跳躍","jump",["chr_jump","jump","jumping"]],
-  squat:["蹲下起立","squat",["squat_to_stand","squat_stand","crouch_to_stand","crouch_stand","chr_getup"]],
-  idle:["待機","idle",["chr_idle","idle"]],
+  squat:["蹲下起立","squat",["squat_to_stand","squat_stand","crouch_to_stand","crouch_stand","chr_sneak_idle_to_idle","chr_getup"]],
+  idle:["待機","idle",["chr_idle","idle","standing_watch"]],
 };
 const four = ["run","roll","jump","squat"];
-const state = {part:"full",layer:"dressed",motion:"quad",orbit:false,view:"portrait"};
+const state = {part:"full",layer:"dressed",motion:"quad",orbit:false,view:"front"};
 const localReview = ["localhost","127.0.0.1","[::1]"].includes(location.hostname);
-let refs = localReview ? Object.fromEntries(Object.entries(referenceViews).map(([id, entry]) => [id,entry[2]])) : {};
-if (!localReview) $("character").textContent = "";
+let refs = {};
 let imageZoom = 1, imageX = 0, imageY = 0, imageDrag;
 const picture = $("picture"), imageFrame = $("imageFrame"), image = picture.querySelector("img");
 const clamp = (value,min,max) => Math.min(max,Math.max(min,value));
@@ -210,7 +205,7 @@ function showImage() {
   const label = referenceViews[state.view][0];
   image.hidden = imageFrame.hidden = true;
   $("imageMessage").hidden = false;
-  $("imageMessage").textContent = refs[state.view] ? "載入" + label + "…" : "請選取 2D 圖片";
+  $("imageMessage").textContent = refs[state.view] ? "載入" + label + "…" : "請選取正面圖或多視圖";
   if (!refs[state.view]) { image.removeAttribute("src"); return; }
   image.alt = $("character").textContent + " · " + label;
   image.src = refs[state.view];
@@ -218,15 +213,10 @@ function showImage() {
 }
 function fitImage() {
   if (image.hidden || !image.naturalWidth) return;
-  const [,,defaultUrl,crop] = referenceViews[state.view];
-  const [start,end] = refs[state.view] === defaultUrl && crop ? crop : [0,1];
   const width = image.naturalWidth, height = image.naturalHeight;
-  const scale = Math.min(picture.clientWidth / (width * (end-start)),picture.clientHeight / height);
-  imageFrame.style.width = width * (end-start) * scale + "px";
-  imageFrame.style.height = height * scale + "px";
-  image.style.width = width * scale + "px";
-  image.style.height = height * scale + "px";
-  image.style.left = -start * width * scale + "px";
+  const scale = Math.min(picture.clientWidth / width,picture.clientHeight / height);
+  imageFrame.style.width = image.style.width = width * scale + "px";
+  imageFrame.style.height = image.style.height = height * scale + "px";
 }
 function imageLoaded() {
   image.hidden = imageFrame.hidden = false;
@@ -329,7 +319,7 @@ function classify(mesh, arjun) {
   return garment ? ["clothes",garment] : ["unspecified",""];
 }
 
-function inspectAsset(gltf) {
+async function inspectAsset(gltf) {
   const model = gltf.scene;
   model.updateMatrixWorld(true);
   const bounds = new THREE.Box3().setFromObject(model);
@@ -349,18 +339,47 @@ function inspectAsset(gltf) {
   });
   const namedArjun = definitions.some(({name}) => /^Ivory sleeveless standing-collar tunic/i.test(name))
     && definitions.some(({name}) => /^Layered sandal sole/i.test(name));
-  const meshInfo = definitions.map(definition => {
+  const variants = new Map();
+  const meshInfo = await Promise.all(definitions.map(async definition => {
     const [layer,garment] = classify(definition,namedArjun);
-    return {mesh:definition.mesh,skin:definition.skin,layer,garment};
-  });
+    const mesh = definition.mesh;
+    const {coveredBySlot,uncoveredMesh} = definition.userData;
+    if (coveredBySlot && Number.isInteger(uncoveredMesh)) {
+      if (!variants.has(uncoveredMesh)) variants.set(uncoveredMesh,gltf.parser.getDependency("mesh",uncoveredMesh));
+      const body = await variants.get(uncoveredMesh);
+      const part = body.isMesh ? body : body.children[mesh.parent.children.indexOf(mesh)];
+      if (!part?.isMesh) throw new Error("遮體缺少對應的完整皮膚網格");
+      return {mesh,skin:definition.skin,layer,garment,coveredBySlot,baseGeometry:mesh.geometry,uncoveredGeometry:part.geometry};
+    }
+    const slot = definition.userData.wardrobeSlot;
+    const pair = definition.userData.wardrobeMeshes;
+    if (!slot || !Array.isArray(pair)) return {mesh,skin:definition.skin,layer,garment};
+    const alternateId = pair[1];
+    if (!variants.has(alternateId)) variants.set(alternateId,gltf.parser.getDependency("mesh",alternateId));
+    const alternate = await variants.get(alternateId);
+    const part = alternate.isMesh ? alternate : alternate.children[mesh.parent.children.indexOf(mesh)];
+    if (!part?.isMesh) throw new Error("替代衣件缺少對應裁片 " + slot);
+    const material = part.material.clone();
+    for (const flag of ["skinning","morphTargets","morphNormals"]) material[flag] = mesh.material[flag];
+    return {mesh,skin:definition.skin,layer,garment,slot,baseGeometry:mesh.geometry,baseMaterial:mesh.material,
+      alternateGeometry:part.geometry,alternateMaterial:material};
+  }));
   const names = new Map(gltf.animations.map(clip => [clip.name.toLowerCase().replace(/[\s.-]+/g,"_"),clip]));
   const clips = Object.fromEntries(Object.entries(motions).map(([id,[,,aliases]]) => [id,aliases.map(name => names.get(name)).find(Boolean)]));
   return {
-    model, meshInfo, bones, clips,
+    model, meshInfo, bones, clips, outfit:new Map(), hasWardrobe:variants.size > 0, variantSources:await Promise.all(variants.values()),
     center:bounds.getCenter(new THREE.Vector3()), height:bounds.getSize(new THREE.Vector3()).y || 1,
     layers:new Set(meshInfo.map(info => info.layer)),
     garments:new Set(meshInfo.map(info => info.garment).filter(Boolean)),
   };
+}
+
+function disposeWardrobeAsset(item) {
+  $("wardrobeTools").hidden = true;
+  if (!item) return;
+  disposeModel(item.model);
+  item.variantSources.forEach(disposeModel);
+  item.meshInfo.forEach(entry => entry.alternateMaterial?.dispose());
 }
 
 function disposeModel(model) {
@@ -437,8 +456,60 @@ function createView(id, clip) {
   return {id, clip, scene, clone, camera, mixer, meshes, bones, root, restRoot,skeletons};
 }
 
+// r128 has four shader slots when morph normals are enabled, or eight for positions alone.
+function prepareMorphDraw(entry) {
+  const mesh = entry.mesh;
+  const weights = mesh.morphTargetInfluences;
+  const geometry = mesh.geometry;
+  const limit = mesh.material.morphNormals ? 4 : 8;
+  if (!mesh.visible || !weights || weights.length <= limit || !geometry.morphTargetsRelative) return;
+  const active = [];
+  for (let i = 0; i < weights.length; i++) if (weights[i]) active.push(i);
+  if (active.length <= limit) return;
+
+  entry.morphDraws ||= new Map();
+  let draw = entry.morphDraws.get(geometry);
+  if (!draw) {
+    draw = new THREE.BufferGeometry();
+    draw.setIndex(geometry.index);
+    for (const [name, attribute] of Object.entries(geometry.attributes)) {
+      if (!/^morph(Target|Normal)\d+$/.test(name)) draw.setAttribute(name, attribute);
+    }
+    draw.groups = geometry.groups;
+    draw.drawRange = geometry.drawRange;
+    draw.boundingSphere = geometry.boundingSphere;
+    draw.morphTargetsRelative = true;
+    for (const name of ["position","normal"]) {
+      if (!geometry.morphAttributes[name]) continue;
+      const attribute = new THREE.Float32BufferAttribute(new Float32Array(geometry.attributes.position.count * 3), 3);
+      draw.morphAttributes[name] = [attribute.setUsage(THREE.DynamicDrawUsage)];
+    }
+    entry.morphDraws.set(geometry,draw);
+  }
+  for (const [name,[combined]] of Object.entries(draw.morphAttributes)) {
+    combined.array.fill(0);
+    for (const i of active) {
+      const source = geometry.morphAttributes[name][i];
+      const weight = weights[i];
+      for (let j = 0, offset = 0; j < source.count; j++) {
+        combined.array[offset++] += weight * source.getX(j);
+        combined.array[offset++] += weight * source.getY(j);
+        combined.array[offset++] += weight * source.getZ(j);
+      }
+    }
+    combined.needsUpdate = true;
+  }
+  mesh.geometry = draw;
+  mesh.morphTargetInfluences = [1];
+  return () => {
+    mesh.geometry = geometry;
+    mesh.morphTargetInfluences = weights;
+  };
+}
+
 function clearViews() {
   for (const view of views) {
+    view.meshes?.forEach(entry => entry.morphDraws?.forEach(draw => draw.dispose()));
     view.mixer?.uncacheRoot(view.clone);
     view.skeletons?.forEach(skeleton => skeleton.dispose());
   }
@@ -499,12 +570,29 @@ function updateControls() {
   setButton("camera-reset","重設鏡頭",undefined,!asset ? "等待模型載入" : "");
 }
 
+const wardrobeLabels = {scarf:"領巾",ribbon:"髮結",hairpin:"髮夾",earrings:"耳飾",cap:"帽子",hood:"帽兜",shirt:"上衣／內搭",undershirt:"短版背心",jacket:"外套",sleeves:"袖件",skirt:"褶裙",shorts:"短褲",waistwrap:"腰繩",belt:"腰帶",bedroll:"睡墊",backpack:"背包",pouch:"腰包",legbag:"腿包",cargo:"工裝袋",watch:"腕帶",gloves:"手套",socks:"襪子",boots:"鞋靴",headphones:"耳機",console:"掌機",charm:"吊飾",cup:"掛杯",gems:"繩網寶石"};
+$("wardrobeSlot").onchange = () => { $("wardrobeStyle").value = asset?.outfit.get($("wardrobeSlot").value) || "original"; };
+$("wardrobeStyle").onchange = () => { if (asset) { asset.outfit.set($("wardrobeSlot").value,$("wardrobeStyle").value); applyVisibility(); } };
+
 function applyVisibility() {
   for (const view of views.filter(view => view.scene)) {
     view.garmentMeshes = [];
     for (const entry of view.meshes) {
       const {mesh,layer,garment} = entry;
       mesh.visible = state.layer === "dressed" || (layer === state.layer && (layer !== "clothes" || state.part === "full" || garment === state.part));
+      if (state.layer === "body" && layer === "hair" && asset.hasWardrobe) mesh.visible = true;
+      if (entry.coveredBySlot) {
+        const uncovered = state.layer === "body" || asset.outfit.get(entry.coveredBySlot) === "off";
+        mesh.geometry = uncovered ? entry.uncoveredGeometry : entry.baseGeometry;
+      }
+      if (entry.slot) {
+        const style = asset.outfit.get(entry.slot) || "original";
+        const geometry = style === "alternate" ? entry.alternateGeometry : entry.baseGeometry;
+        if (mesh.geometry !== geometry) entry.samples = undefined;
+        mesh.geometry = geometry;
+        mesh.material = style === "alternate" ? entry.alternateMaterial : entry.baseMaterial;
+        mesh.visible &&= style !== "off";
+      }
       if (mesh.visible && state.layer === "clothes" && state.part !== "full") {
         view.garmentMeshes.push(entry);
         entry.samples ||= poseSamples(mesh.geometry);
@@ -520,7 +608,7 @@ function selectPart(id) { state.part = id; zoom = 1; applyVisibility(); }
 async function loadModel(source, preserve = false) {
   const revision = ++loadRevision;
   clearViews();
-  if (asset) disposeModel(asset.model);
+  disposeWardrobeAsset(asset);
   asset = null;
   updateControls();
   $("modelMessage").hidden = false;
@@ -534,7 +622,13 @@ async function loadModel(source, preserve = false) {
     if (data instanceof Blob) blobUrl = URL.createObjectURL(data);
     gltf = await new THREE.GLTFLoader().loadAsync(blobUrl || data);
     if (revision !== loadRevision) { disposeModel(gltf.scene); return; }
-    asset = inspectAsset(gltf);
+    const nextAsset = await inspectAsset(gltf);
+    if (revision !== loadRevision) { disposeModel(nextAsset.model); nextAsset.variantSources.forEach(disposeModel); nextAsset.meshInfo.forEach(e => e.alternateMaterial?.dispose()); return; }
+    asset = nextAsset;
+    const slots = [...new Set(asset.meshInfo.map(e => e.slot).filter(Boolean))];
+    $("wardrobeSlot").replaceChildren(...slots.map(id => new Option(wardrobeLabels[id] || id,id)));
+    $("wardrobeStyle").value = "original";
+    $("wardrobeTools").hidden = !slots.length;
     if (!preserve) {
       state.layer = "dressed";
       state.part = "full";
@@ -654,7 +748,16 @@ function draw(now) {
     frameCamera(view,rect.width / rect.height);
     renderer.setViewport(rect.left-left,bottom-rect.bottom,rect.width,rect.height);
     renderer.setScissor(rect.left-left,bottom-rect.bottom,rect.width,rect.height);
-    renderer.render(view.scene,view.camera);
+    const restores = [];
+    try {
+      for (const entry of view.meshes) {
+        const restore = prepareMorphDraw(entry);
+        if (restore) restores.push(restore);
+      }
+      renderer.render(view.scene,view.camera);
+    } finally {
+      for (const restore of restores) restore();
+    }
   }
 }
 stage.addEventListener("wheel", event => {
@@ -674,10 +777,9 @@ pointerDrag(stage, event => {
 stage.addEventListener("dblclick",resetCamera);
 
 const version = $("version");
-const defaultKey = "local:" + defaultModel;
-const defaultLocal = {subject, path:defaultModel, version:"20261129-temple-light", references:[]};
+const requestedSubject = new URLSearchParams(location.search).get("character");
 const options = new Map();
-let localSources = localReview ? [defaultLocal] : [];
+let localSources = [];
 let currentKey = "", currentSubject = "", selectedFile, reviewWindow = window.opener, reviewPoll;
 const temporaryRefs = [];
 const reviewUrl = new URL("index.html",location.href);
@@ -778,43 +880,35 @@ function updateVersions() {
     : "Drive 尚未連結";
 }
 
-function referenceRole(name) {
+function referenceRole(path) {
+  // The legacy pipeline step can appear before or after the actual view tag.
+  const name = path.split("/").pop().replace(/\.[^.]+$/,"")
+    .replace(/(?:^|[_. -])01[_. -]portrait(?=$|[_. -])/gi,"_");
   const tag = pattern => new RegExp("(?:^|[_. -])(?:" + pattern + ")(?:[_. -]|$)","i").test(name);
-  if (tag("turnaround|three.?view|三視|轉面")) return "turnaround";
-  if (tag("front|正面|正視")) return "front";
-  if (tag("side|側面|側視")) return "side";
-  if (tag("back|背面|背視")) return "back";
-  if (tag("hero|main|keyart|portrait|立繪")) return "portrait";
+  if (/立[繪绘]|主[圖图]/.test(name) || tag("hero|main|key[_. -]?art|portrait|splash[_. -]?art")) return "";
+  if (tag("turnaround|(?:multi|three|four|[234])(?:[_. -]?views?)|[三四多]視(?:圖)?|轉面(?:圖)?")) return "turnaround";
+  if (tag("front(?:[_. -]?view)?|正面(?:圖)?|正視(?:圖)?")) return "front";
   return "";
 }
-function referenceMap(items, fill = false) {
-  const found = {}, unnamed = [];
-  for (const {name,url} of items) {
-    if (!url) continue;
-    const view = referenceRole(name);
-    if (view && !found[view]) found[view] = url;
-    else if (!view) unnamed.push(url);
-  }
-  if (fill) {
-    const gaps = ["portrait","front","turnaround","side","back"].filter(id => !found[id]);
-    gaps.forEach((id,i) => { if (unnamed[i]) found[id] = unnamed[i]; });
+function referenceMap(items, pathOf, urlFor) {
+  const found = {};
+  for (const item of items) {
+    const view = referenceRole(pathOf(item));
+    if (view && !found[view]) {
+      const url = urlFor(item);
+      if (url) found[view] = url;
+    }
   }
   return found;
 }
 function useReferences(next, preserve = false) {
   refs = next;
-  if (!preserve || !refs[state.view]) state.view = Object.keys(referenceViews).find(id => refs[id]) || "portrait";
+  if (!preserve || !refs[state.view]) state.view = Object.keys(referenceViews).find(id => refs[id]) || "front";
   showImage();
 }
-function localReferences(item) {
-  const next = referenceMap(item.references.map(({path,origin}) => ({
-    name:path.split("/").pop(),url:origin === "drive" ? mountedFile(path) : repoFile(path),
-  })));
-  if (item.path === defaultModel) {
-    const bundled = Object.fromEntries(Object.entries(referenceViews).map(([id,entry]) => [id,entry[2]]));
-    return {...bundled,...next};
-  }
-  return next;
+function localReferences(item, revision) {
+  return referenceMap(item.references, image => image.path, ({path,origin}) =>
+    origin === "drive" ? mountedFile(path) : repoFile(path) + "?v=" + revision);
 }
 async function remoteModel(pkg) {
   const services = reviewServices();
@@ -834,13 +928,13 @@ function chooseVersion(key, force = false) {
   currentKey = key;
   $("character").textContent = item.subject === subject ? "阿爾俊" : item.subject;
   const isDrive = Boolean(item.pkg);
+  const revision = force ? Date.now() : item.revision;
   sourceNote(isDrive ? "Drive · " + labels[item.pkg.status] : "本機 · 調整中");
-  useReferences(isDrive ? referenceMap(item.images.map(image => ({
-    name:image.path.split("/").pop(),url:image.url,
-  }))) : localReferences(item), sameCharacter);
+  useReferences(isDrive ? referenceMap(item.images, image => image.path, image => image.url)
+    : localReferences(item, revision), sameCharacter);
   updateVersions();
   if (isDrive) void loadModel(remoteModel(item.pkg),sameCharacter);
-  else void loadModel(repoFile(item.path) + "?v=" + (force ? Date.now() : item.modified || "current"),sameCharacter);
+  else void loadModel(repoFile(item.path) + "?v=" + revision,sameCharacter);
 }
 async function refreshLocal() {
   if (!localReview) return true;
@@ -854,18 +948,44 @@ async function refreshLocal() {
     return false;
   }
 }
-async function refreshVersions() {
+async function refreshVersions(force = false) {
   const localOk = await refreshLocal();
   updateVersions();
-  if (!currentKey && localSources.length) chooseVersion(options.has(defaultKey) ? defaultKey : "local:" + localSources[0].path);
-  if (!localOk && localReview) sourceNote("無法更新本機候選清單。");
+  if (!localOk) {
+    sourceNote("無法更新本機候選清單。");
+    if (!currentKey) $("modelMessage").textContent = "無法讀取本機候選清單。";
+    return;
+  }
+  if (localReview && (!currentKey || currentKey.startsWith("local:"))) {
+    const target = currentSubject || requestedSubject;
+    const latest = target ? localSources.find(item => item.subject === target) : localSources[0];
+    if (latest) {
+      chooseVersion("local:" + latest.path,force);
+      return;
+    }
+    ++loadRevision;
+    clearViews();
+    disposeWardrobeAsset(asset);
+    asset = null;
+    currentKey = "";
+    currentSubject = target || "";
+    $("character").textContent = "";
+    sourceNote("");
+    useReferences({});
+    updateControls();
+    $("modelMessage").hidden = false;
+    $("modelMessage").textContent = target ? "找不到 " + target + " 的本機候選。"
+      : "請選擇 Drive 版本，或選取本機 GLB。";
+    return;
+  }
+  if (force && options.has(currentKey)) chooseVersion(currentKey,true);
 }
 version.addEventListener("change",() => chooseVersion(version.value));
 
 $("files").addEventListener("change", event => {
   const files = [...event.target.files];
   event.target.value = "";
-  const model = files.find(file => /\\.glb$/i.test(file.name));
+  const model = files.find(file => /\.glb$/i.test(file.name));
   const images = files.filter(file => file.type.startsWith("image/"));
   if (model) {
     selectedFile = {model,images,name:model.name};
@@ -878,7 +998,7 @@ $("files").addEventListener("change", event => {
 function useFile(file, replaceImages) {
   currentKey = "file";
   currentSubject = "";
-  $("character").textContent = file.name.replace(/\\.glb$/i,"");
+  $("character").textContent = file.name.replace(/\.glb$/i,"");
   sourceNote("本機 · 手動載入");
   if (replaceImages) useLocalImages(file.images);
   updateVersions();
@@ -886,12 +1006,11 @@ function useFile(file, replaceImages) {
 }
 function useLocalImages(images) {
   temporaryRefs.splice(0).forEach(url => URL.revokeObjectURL(url));
-  const items = images.map(file => {
+  useReferences(referenceMap(images, file => file.name, file => {
     const url = URL.createObjectURL(file);
     temporaryRefs.push(url);
-    return {name:file.name,url};
-  });
-  useReferences(referenceMap(items,true));
+    return url;
+  }));
 }
 
 const driveState = document.createElement("span");
@@ -900,11 +1019,8 @@ driveState.style.cssText = "color:var(--muted);font-size:.78rem";
 driveState.setAttribute("role","status");
 $("sourceTools").append(driveState);
 iconButton("sourceTools","connect-drive","開啟成果審查台以連結 Drive","drive",connectDrive);
-iconButton("sourceTools","refresh-sources","重讀本機候選與目前版本","reset",async () => {
-  await refreshVersions();
-  if (options.has(currentKey)) chooseVersion(currentKey,true);
-});
-iconButton("sourceTools","open","選取本機 GLB 與 2D 參考圖","folder",() => $("files").click());
+iconButton("sourceTools","refresh-sources","讀取目前角色的最新本機候選","reset",() => refreshVersions(true));
+iconButton("sourceTools","open","選取本機 GLB、正面圖與多視圖","folder",() => $("files").click());
 for (const [id,[label,icon]] of Object.entries(referenceViews)) {
   iconButton("views","view-"+id,label,icon,() => { state.view = id; showImage(); },false);
 }
@@ -931,7 +1047,6 @@ updateControls();
 updateVersions();
 startDrivePoll();
 if (localReview) {
-  chooseVersion(defaultKey);
   void refreshVersions();
 } else {
   $("modelMessage").textContent = "選擇 Drive 版本，或用右上角圖示開啟本機 GLB。";
