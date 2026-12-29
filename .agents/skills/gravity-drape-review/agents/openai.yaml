@@ -1,0 +1,4 @@
+interface:
+  display_name: "Gravity Drape Review"
+  short_description: "Review shared cloth, motion coverage and contact"
+  default_prompt: "Use $gravity-drape-review to compare matched cloth surfaces in the requested actions, preserve physics history and report contact migration and cut changes."

@@ -174,6 +174,58 @@ class CharacterQualityGateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "only conditional"):
             self.result()
 
+    def test_equipped_pendant_limit_counts_assemblies_and_excludes_backpack(self):
+        for count in (0, 1, 2, 3):
+            with self.subTest(count=count):
+                wardrobe = {"Pack": {"type": "flexible", "role": "backpack", "components": ["strap"]}}
+                for i in range(count):
+                    wardrobe[f"Charm {i}"] = {"type": "rigid", "role": "pendant", "components": [f"cord {i}"]}
+                manifest = self.path.parent / f"parts-{count}.json"
+                manifest.write_text(json.dumps({"wardrobe": wardrobe}), encoding="utf8")
+                path = self.path.parent / f"equipment-{count}.json"
+                gate.create(SimpleNamespace(inventory=manifest, card=path, scope="equipment", items=["wardrobe"],
+                                            assets=[self.path.parent/"candidate"], evidence=[self.path.parent/"render"]),
+                            self.rubric)
+                card = json.loads(path.read_text(encoding="utf8"))
+                card["reviewer"] = "reviewer"
+                for row in card["review"].values():
+                    row["issues"] = []
+                    for dim in row.keys() - {"issues", "criteria"}:
+                        row[dim].update(score=10, note="Checked", evidence=["render"])
+                path.write_text(json.dumps(card), encoding="utf8")
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(gate.check(path, self.rubric), int(count > 2))
+                self.assertEqual("吊飾數量未通過" in output.getvalue(), count > 2)
+
+    def test_fixed_garment_details_share_only_owner_shape_and_color(self):
+        owners = {"Coat": {"type": "cloth", "details": ["Pocket", "Belt"]}, "Cup": "rigid"}
+        rows = gate.inspection_rows(self.rubric, ["wardrobe"], {"wardrobe": owners})
+        self.assertEqual(set(rows), {"wardrobe/Coat", "wardrobe/Cup"})
+        coat = rows["wardrobe/Coat"]
+        included = {dim for dim, target in coat["targets"].items() if "Pocket" in target}
+        self.assertEqual(included, {"geometry", "color"})
+        for dim in included:
+            target = coat["targets"][dim]
+            self.assertIn("Pocket", target)
+            self.assertIn("Belt", target)
+        for conflict in ({"Pocket": "cloth"}, {"Skirt": {"type": "cloth", "details": ["Belt"]}}):
+            with self.assertRaises(ValueError):
+                gate.inspection_rows(self.rubric, ["wardrobe"], {"wardrobe": owners | conflict})
+
+    def test_historical_source_chapters_require_exact_archive(self):
+        for name in ("quality-rubric-v8-original.json", "quality-rubric-v8-pre-routing.json"):
+            with self.subTest(archive=name):
+                old = gate.RUBRIC.with_name(name)
+                self.card["rubric_sha256"] = gate.digest(old)
+                inventory = json.loads((self.path.parent / self.card["inventory"]).read_bytes())
+                rows = gate.inspection_rows(json.loads(old.read_bytes()), self.card["items"], inventory)
+                for key, row in self.card["review"].items():
+                    row["criteria"] = gate.review_criteria(rows[key])
+                self.assertEqual(self.result(), 0)
+        self.card["rubric_sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "Rubric changed"):
+            self.result()
+
     def test_section_sources_resolve_and_cover_subject_chapters(self):
         base = gate.RUBRIC.parents[1]
         chapters = {}
@@ -316,6 +368,19 @@ class CharacterQualityGateTest(unittest.TestCase):
         cell = row.pop("detail")
         self.card["group_review"]["kit"]["dimensions"]["detail"].update(score=9,note="Checked all fasteners",evidence=["render"])
         self.assertEqual(self.result(), 0)
+        kit = self.card["group_review"]["kit"]
+        shared = kit["dimensions"]["detail"]
+        shared["covered_members"] = ["wardrobe/Coat"]
+        self.assertEqual(self.result(), 1)
+        shared["covered_members"] = ["wardrobe/Clasp"]
+        self.assertEqual(self.result(), 0)
+        kit["exceptions"] = {"wardrobe/Clasp": {"detail": "hidden fastener"}}
+        self.assertEqual(self.result(), 1)
+        shared["covered_members"] = ["hair/Locks"]
+        with self.assertRaisesRegex(ValueError, "invalid member coverage"):
+            self.result()
+        del shared["covered_members"]
+        del kit["exceptions"]
         row["detail"] = {**cell, "score": 8, "finding": "clasp outline"}
         self.assertEqual(self.result(), 1)
         row["detail"] = cell
@@ -376,6 +441,27 @@ class CharacterQualityGateTest(unittest.TestCase):
         (base / "render").unlink()
         self.assertEqual(outcome(), 2)
 
+    def test_card_bound_closeout_profiles(self):
+        report = self.path.with_name("preflight.json")
+        for profile, phases in (("squat_fit", ["standing", "bottom", "rising"]),
+                                ("idle_cloth", ["stable", "outer_clearance", "no_jitter"]),
+                                ("attachment", ["prior_problem", "mount"])):
+            self.card["closeout_profiles"] = {"wardrobe/Coat": profile}
+            self.result()
+            record = dict(item="wardrobe/Coat", baseline="v1", candidate="v2", target="fit",
+                          worst_member="coat", worst_condition="pose", contacts=[], observations=[])
+            def outcome():
+                report.write_text(json.dumps(record))
+                return self.workflow("preflight", report, "--card", self.path).returncode
+            for phase in phases:
+                self.assertEqual(outcome(), 1)
+                record["observations"].append(dict(case=[phase], result="pass", note="visible", evidence=["render"]))
+            self.assertEqual(outcome(), 0)
+            record["observations"][0]["result"] = "fail"
+            self.assertEqual(outcome(), 1)
+            record["profile"] = "other"
+            self.assertEqual(outcome(), 2)
+
     def test_retention_and_evidence_reuse(self):
         base = self.path.parent
         record = dict(evidence="render", evidence_sha256=self.card["evidence"]["render"])
@@ -390,7 +476,23 @@ class CharacterQualityGateTest(unittest.TestCase):
             record[side] = dict(card=path.name, manifest=manifest.name)
         self.path.write_text(json.dumps(record))
         self.assertEqual(self.workflow("reuse", self.path).returncode, 0)
-        specs["rig"] = "e"*64
+        record["kind"] = "cloth_cache"
+        self.path.write_text(json.dumps(record))
+        self.assertEqual(self.workflow("reuse", self.path).returncode, 2)
+        specs.update(colliders="a"*64, solver="b"*64)
+        for side in ("source", "candidate"):
+            manifest = base / record[side]["manifest"]
+            manifest.write_text(json.dumps(binding))
+            self.card["evidence"][manifest.name] = gate.digest(manifest)
+        for side in ("source", "candidate"):
+            path = base / record[side]["card"]
+            path.write_text(json.dumps(self.card))
+        self.assertEqual(self.workflow("reuse", self.path).returncode, 0)
+        source_card = base / record["source"]["card"]
+        saved_source = json.loads(source_card.read_text())
+        del saved_source["evidence"][manifest.name]
+        source_card.write_text(json.dumps(saved_source))
+        specs["solver"] = "e"*64
         manifest.write_text(json.dumps(binding))
         self.assertEqual(self.workflow("reuse", self.path).returncode, 2)
         self.card["evidence"][manifest.name] = gate.digest(manifest)
@@ -411,3 +513,122 @@ class CharacterQualityGateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("hair/Locks/spatial 8/10", result.stdout)
         self.assertIn("待補證 0", result.stdout)
+
+    def test_local_review_and_publication_readback(self):
+        self.card["review"]["delivery.publish"]["issues"] = None
+        self.assertEqual(self.result(), 0)
+        self.assertEqual(self.workflow("check", self.path, "--phase", "publish").returncode, 1)
+        self.card["review"]["delivery.publish"]["issues"] = []
+        self.result()
+        self.assertEqual(self.workflow("check", self.path, "--phase", "publish").returncode, 0)
+
+    def test_pre_repair_and_per_defect_history(self):
+        item = "motion/Roll"
+        self.card["review"][item]["issues"] = ["slips", "clips"]
+        self.card["repair_defects"] = {item: {"slip": "slips", "clip": "clips"}}
+        self.result()
+        def prepare(r, defect, method, *extra):
+            return self.workflow("pre-repair", self.path, item, defect, r, "--method", method,
+                                 "--condition", "peak", "--target", "zero visible slips", "--begin", *extra)
+        def record(r, defect, result):
+            return self.workflow("record-round", self.path, item, r, result, "--defect", defect,
+                                 "--note", "same frames", "--alternative", "changed binding",
+                                 "--evidence", self.path.parent / "render")
+        self.assertEqual(record("1", "slip", "no_improvement").returncode, 2)
+        for r in ["1", "2", "3"]:
+            extra = []
+            if r == "3":
+                self.assertEqual(prepare(r, "slip", "method 3").returncode, 1)
+                basis = self.path.parent / "cause"
+                basis.write_text("mount mismatch")
+                extra = ["--basis", basis]
+            self.assertEqual(prepare(r, "slip", "method " + r, *extra).returncode, 0)
+            self.assertEqual(record(r, "slip", "no_improvement").returncode, 0)
+            if r == "1":
+                self.assertEqual(prepare("2", "slip", "method 1").returncode, 1)
+            if r == "3":
+                self.assertEqual(prepare(r, "clip", "new rig").returncode, 0)
+                self.assertEqual(record(r, "clip", "improved").returncode, 0)
+        self.assertEqual(record("3", "slip", "no_improvement").returncode, 0)
+        self.assertEqual(prepare("4", "slip", "method 4").returncode, 1)
+        for cmd in ["check", "progress"]:
+            report = self.workflow(cmd, self.path)
+            self.assertIn("motion/Roll｜3｜slip slips｜3｜method 3 / no_improvement｜跳過此缺陷", report.stdout)
+            self.assertIn("motion/Roll｜3｜clip clips｜0", report.stdout)
+        reopen = ["--reopen", "new rig binding", "--basis", basis]
+        self.assertEqual(prepare("4", "slip", "method 4", *reopen).returncode, 1)
+        basis.write_text("updated rig")
+        self.assertEqual(prepare("4", "slip", "method 4", *reopen).returncode, 0)
+        self.assertEqual(record("4", "slip", "improved").returncode, 0)
+        self.assertIn("motion/Roll｜4｜slip slips｜0", self.workflow("progress", self.path).stdout)
+
+    def test_legacy_rounds_count_only_toward_part_total(self):
+        rounds = [dict(item="coat", round=str(i), result="no_improvement", evidence="old comparison")
+                  for i in range(4)]
+        state = gate.adjustment_status(rounds)["coat"]
+        self.assertEqual(state, {"total": 4, "unassigned": 4, "defects": {}})
+        rounds.append(dict(item="coat", defect="hem", round="5", result="no_improvement", evidence="hem hit"))
+        self.assertEqual(gate.adjustment_status(rounds)["coat"]["defects"]["hem"]["streak"], 1)
+
+    def test_pending_integration_requires_bound_readback_and_blocks_closure(self):
+        key = "motion/Roll"
+        self.card["pending_integration"] = {key: dict(coverage="full cycle",
+            outputs=["branch.glb"], readback=["render"])}
+        with self.assertRaisesRegex(ValueError, "outputs"):
+            self.result()
+        output = self.path.parent / "branch.glb"
+        output.write_bytes(b"export")
+        self.card["evidence"][output.name] = gate.digest(output)
+        self.assertEqual(self.result(), 1)
+        old = self.path.with_name("before-integration.json")
+        old.write_bytes(self.path.read_bytes())
+        self.assertIn("已驗待整合 1", self.workflow("progress", self.path).stdout)
+        del self.card["pending_integration"]
+        self.assertEqual(self.result(), 0)
+        self.assertIn("本輪新增結案 1 motion/Roll", self.workflow("progress", self.path, "--previous", old).stdout)
+
+    def test_roll_playback_scopes_contact_and_phase_requirements(self):
+        roll = self.card["review"]["motion/Roll"]
+        self.assertEqual(roll["temporal"]["minimum"], 8)
+        self.assertNotIn("逐幀", "".join(roll["criteria"] + [roll["temporal"]["target"]]))
+        self.assertEqual(self.card["review"]["motion/chr_run"]["temporal"]["minimum"], 9)
+        base = self.path.parent
+        scan, review = base / "scan.json", base / "playback.json"
+        model = gate.digest(base / "candidate")
+        data = dict(sha256=model, pairs=[["strap", "body"]], clips={"chr_roll_dodge": [[4]], "chr_run": [[0]]})
+        scan.write_text(json.dumps(data))
+        row = dict(clip="chr_roll_dodge", result="clear", note="Full cycle reviewed at normal speed",
+                   evidence="render", evidence_sha256=gate.digest(base / "render"))
+        def assess():
+            review.write_text(json.dumps(dict(scan_sha256=gate.digest(scan), model_sha256=model, roll_playback=[row])))
+            return self.workflow("contacts", scan, "--review", review).returncode
+        self.assertEqual(assess(), 0)
+        row["result"] = "visible_defect"
+        self.assertEqual(assess(), 1)
+        row["result"] = "clear"
+        data["clips"]["chr_run"] = [[4]]
+        scan.write_text(json.dumps(data))
+        self.assertEqual(assess(), 1)
+        row["clip"] = "chr_run"
+        self.assertEqual(assess(), 2)
+
+    def test_contact_sides_require_matching_evidence(self):
+        base = self.path.parent
+        scan, review = base / "scan.json", base / "side.json"
+        scan.write_text(json.dumps({"sha256":gate.digest(base / "candidate"),
+                                   "pairs":[["coat","body"],["coat","coat"]],
+                                   "clips":{"run":[[3,0]]}}))
+        self.assertEqual(self.workflow("contacts", scan).returncode, 1)
+        row = dict(clip="run", frame=0, pair=["coat","body"], note="Inspected section",
+                   evidence="render", evidence_sha256=gate.digest(base / "render"))
+        for result, expected in (("inner_local",0), ("unknown",1), ("large_overlap",1), ("outer_crossing",1)):
+            record = dict(scan_sha256=gate.digest(scan), model_sha256=gate.digest(base / "candidate"),
+                          observations=[dict(row,result=result)])
+            review.write_text(json.dumps(record))
+            self.assertEqual(self.workflow("contacts", scan, "--review", review).returncode, expected)
+        data=json.loads(scan.read_text());data["clips"]["run"][0][1]=1
+        scan.write_text(json.dumps(data))
+        self.assertEqual(self.workflow("contacts", scan, "--review", review).returncode, 2)
+        record["scan_sha256"]=gate.digest(scan);record["observations"][0]["result"]="inner_local"
+        review.write_text(json.dumps(record))
+        self.assertEqual(self.workflow("contacts", scan, "--review", review).returncode, 1)

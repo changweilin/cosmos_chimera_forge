@@ -1,7 +1,7 @@
 # 角色骨架與動作規格（`characters`）
 
 > 對應資料來源：`catalog.js`（v2.19.0 `ACTIONS.character`、`WEAPON_ANIM_GROUPS`、`SKELETON_SPECS.character`）、`tasks.js`（`character-model-rig` v5.5.0）、`Data/character-anims/character-anims.json`（`cosmimera-character-anim/1`）。  
-> 更新日期：2026-12-02（共 **158** 支動作：新增 **7** 支四向跳躍與四向翻滾 clip（`jump_forward/backward/left/right`、`roll_dodge_backward/left/right`，保留 `jump`/`roll_dodge` 相容）＋ **9** 支非常規武器專屬 clip（`weapon_type`，Q-A42）＋ **51** 支 10 類武器共用動作組與劍盾格擋同步攻擊＋水中潛行／飛行／攀爬 **6** 支＋蹲下 **4** 支＋主控戰鬥 **31** 支＋既有 **50** 支完整相容；對齊 T-pose、MPFB `game_engine`、`sw_*` 彈簧骨、`Idle_Art`、17 個 `CharacterAnimatorDriver` 參數）。
+> 更新日期：2026-12-02（共 **158** 支動作：新增 **7** 支四向跳躍與四向翻滾 clip（`jump_forward/backward/left/right`、`roll_dodge_backward/left/right`，保留 `jump`/`roll_dodge` 相容）＋ **9** 支非常規武器專屬 clip（`weapon_type`，Q-A42）＋ **51** 支 10 類武器共用動作組與劍盾格擋同步攻擊＋水中潛行／飛行／攀爬 **6** 支＋蹲下 **4** 支＋主控戰鬥 **31** 支＋既有 **50** 支完整相容；對齊 T-pose、MPFB `game_engine`、`sw_*` 彈簧骨、`Idle_Art`、`CharacterAnimatorDriver` 參數見第 1 節）。
 
 ---
 
